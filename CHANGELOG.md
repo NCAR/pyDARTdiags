@@ -2,7 +2,7 @@
 
 All notable changes to pyDARTdiags will be documented in this file.
 
-## [Unreleased]
+## [0.8.0] - 2026-12-02
 
 ### Added
 - New `cov_group` column holds the third value of the linked list (#149).
