@@ -778,5 +778,223 @@ class TestTimeStats:
         assert len(df) == 5, "The DataFrame should have 5 rows."
 
 
+class TestEnsembleAccess:
+
+    @pytest.fixture
+    def sample_df(self):
+        return pd.DataFrame(
+            {
+                "observation": [2.5, 3.0, 4.5, 5.0],
+                "obs_err_var": [0.1, 0.2, 0.3, 0.4],
+                "DART_quality_control": [0, 1, 2, 0],
+                "type": ["A", "B", "A", -1],
+                "prior_ensemble_mean": [2.4, 3.0, 4.5, 5.1],
+                "prior_ensemble_spread": [0.5, 0.6, 0.7, 0.8],
+                "posterior_ensemble_mean": [2.5, 3.1, np.nan, 5.0],
+                "posterior_ensemble_spread": [0.4, 0.5, np.nan, 0.6],
+                # Intentionally out of numeric order (10 before 2) plus a distractor column
+                "prior_ensemble_member_10": [2.9, 3.5, 5.0, 5.5],
+                "prior_ensemble_member_2": [2.4, 3.0, 4.5, 5.1],
+                "prior_ensemble_member_1": [2.0, 2.8, 4.1, 4.8],
+                "prior_ensemble_member_note": ["x", "y", "z", "w"],
+                "posterior_ensemble_member_2": [2.6, 3.2, np.nan, 5.2],
+                "posterior_ensemble_member_1": [2.4, 3.0, np.nan, 4.9],
+            },
+            index=[10, 20, 30, 40],
+        )
+
+    def test_get_ensemble_members_prior_and_posterior_numeric_order(self, sample_df):
+        prior = stats.get_ensemble_members(sample_df, phase="prior")
+        assert list(prior.columns) == [
+            "prior_ensemble_member_1",
+            "prior_ensemble_member_2",
+            "prior_ensemble_member_10",
+        ]
+        assert list(prior.index) == [10, 20, 30, 40]
+        # Directly supports custom row-wise ensemble statistics
+        expected_median = pd.Series([2.4, 3.0, 4.5, 5.1], index=[10, 20, 30, 40])
+        pd.testing.assert_series_equal(prior.median(axis=1), expected_median)
+
+        posterior = stats.get_ensemble_members(sample_df, phase="posterior")
+        assert list(posterior.columns) == [
+            "posterior_ensemble_member_1",
+            "posterior_ensemble_member_2",
+        ]
+        assert posterior.loc[30].isna().all()
+
+    def test_get_ensemble_members_no_underscore_naming(self):
+        df = pd.DataFrame(
+            {
+                "prior_ensemble_member10": [10.0],
+                "prior_ensemble_member2": [2.0],
+                "prior_ensemble_member1": [1.0],
+            }
+        )
+        result = stats.get_ensemble_members(df, phase="prior")
+        assert list(result.columns) == [
+            "prior_ensemble_member1",
+            "prior_ensemble_member2",
+            "prior_ensemble_member10",
+        ]
+
+    def test_get_ensemble_members_returns_copy(self, sample_df):
+        members = stats.get_ensemble_members(sample_df, phase="prior")
+        members.iloc[0, 0] = -999.0
+        assert sample_df.loc[10, "prior_ensemble_member_1"] == 2.0
+
+    def test_get_ensemble_members_filters_and_include_columns(self, sample_df):
+        # Single string obs_type + used_only + list include_columns (with overlap deduplication)
+        result = stats.get_ensemble_members(
+            sample_df,
+            phase="prior",
+            obs_type="A",
+            used_only=True,
+            include_columns=["observation", "type", "prior_ensemble_member_1"],
+        )
+        assert list(result.index) == [10, 30]
+        assert list(result.columns) == [
+            "observation",
+            "type",
+            "prior_ensemble_member_1",
+            "prior_ensemble_member_2",
+            "prior_ensemble_member_10",
+        ]
+
+        # Negative integer identity observation type + single string include_columns
+        id_result = stats.get_ensemble_members(
+            sample_df,
+            phase="prior",
+            obs_type=-1,
+            include_columns="observation",
+        )
+        assert list(id_result.index) == [40]
+        assert list(id_result.columns) == [
+            "observation",
+            "prior_ensemble_member_1",
+            "prior_ensemble_member_2",
+            "prior_ensemble_member_10",
+        ]
+
+        # Iterable of obs types (generator) + no matching rows returns empty DataFrame with columns
+        multi = stats.get_ensemble_members(
+            sample_df, obs_type=(t for t in ["A", -1]), used_only=True
+        )
+        assert list(multi.index) == [10, 30, 40]
+
+        empty = stats.get_ensemble_members(sample_df, obs_type="MISSING_TYPE")
+        assert empty.empty
+        assert list(empty.columns) == [
+            "prior_ensemble_member_1",
+            "prior_ensemble_member_2",
+            "prior_ensemble_member_10",
+        ]
+
+    def test_get_ensemble_members_accepts_obs_sequence(self):
+        from pydartdiags.obs_sequence import obs_sequence as obsq
+        import os
+
+        path = os.path.join(os.path.dirname(__file__), "data", "obs_seq.1d.final")
+        seq = obsq.ObsSequence(path)
+
+        prior = stats.get_ensemble_members(seq, phase="prior")
+        assert prior.shape == (40, 20)
+        assert prior.columns[0] == "prior_ensemble_member_1"
+        assert prior.columns[9] == "prior_ensemble_member_10"
+        assert prior.columns[-1] == "prior_ensemble_member_20"
+
+        posterior = stats.get_ensemble_members(seq, phase="posterior")
+        assert posterior.shape == (40, 20)
+        assert posterior.columns[0] == "posterior_ensemble_member_1"
+        assert posterior.columns[-1] == "posterior_ensemble_member_20"
+
+    def test_get_ensemble_stats_all_and_single_phase(self, sample_df):
+        # Before diag_stats: mean and spread only
+        both = stats.get_ensemble_stats(sample_df)
+        assert list(both.columns) == [
+            "prior_ensemble_mean",
+            "prior_ensemble_spread",
+            "posterior_ensemble_mean",
+            "posterior_ensemble_spread",
+        ]
+
+        # After diag_stats: also picks up sq_err, bias, totalvar
+        df_with_diag = sample_df.copy()
+        stats.diag_stats(df_with_diag)
+        prior_stats = stats.get_ensemble_stats(
+            df_with_diag, phase="prior", obs_type=["A", "B"], used_only=True
+        )
+        assert list(prior_stats.index) == [10, 30]
+        assert list(prior_stats.columns) == [
+            "prior_ensemble_mean",
+            "prior_ensemble_spread",
+            "prior_sq_err",
+            "prior_bias",
+            "prior_totalvar",
+        ]
+
+        post_stats = stats.get_ensemble_stats(
+            df_with_diag, phase="posterior", include_columns="type"
+        )
+        assert list(post_stats.columns) == [
+            "type",
+            "posterior_ensemble_mean",
+            "posterior_ensemble_spread",
+            "posterior_sq_err",
+            "posterior_bias",
+            "posterior_totalvar",
+        ]
+
+        # Works on aggregated grand_statistics output as well
+        grand = stats.grand_statistics(df_with_diag)
+        grand_prior = stats.get_ensemble_stats(
+            grand, phase="prior", include_columns="type"
+        )
+        assert list(grand_prior.columns) == [
+            "type",
+            "prior_bias",
+            "prior_rmse",
+            "prior_totalspread",
+        ]
+
+    def test_get_ensemble_helpers_validation_errors(self, sample_df):
+        with pytest.raises(TypeError, match="DataFrame or an ObsSequence"):
+            stats.get_ensemble_members({"not": "a df"})
+
+        with pytest.raises(TypeError, match="DataFrame or an ObsSequence"):
+            stats.get_ensemble_stats(123)
+
+        with pytest.raises(ValueError, match="Invalid phase"):
+            stats.get_ensemble_members(sample_df, phase="invalid")
+
+        with pytest.raises(ValueError, match="Invalid phase"):
+            stats.get_ensemble_stats(sample_df, phase="invalid")
+
+        prior_only = sample_df[
+            ["observation", "prior_ensemble_mean", "prior_ensemble_member_1"]
+        ].copy()
+        with pytest.raises(ValueError, match="No posterior ensemble member columns"):
+            stats.get_ensemble_members(prior_only, phase="posterior")
+
+        with pytest.raises(
+            ValueError, match="No posterior ensemble statistics columns"
+        ):
+            stats.get_ensemble_stats(prior_only, phase="posterior")
+
+        no_ens = pd.DataFrame({"observation": [1.0]})
+        with pytest.raises(ValueError, match="No ensemble statistics columns"):
+            stats.get_ensemble_stats(no_ens)
+
+        with pytest.raises(ValueError, match="DART_quality_control"):
+            stats.get_ensemble_members(prior_only, used_only=True)
+
+        with pytest.raises(ValueError, match="Column 'type' is required"):
+            stats.get_ensemble_members(prior_only, obs_type="A")
+
+        with pytest.raises(ValueError, match="Columns not found in DataFrame"):
+            stats.get_ensemble_members(
+                sample_df, include_columns=["observation", "nonexistent"]
+            )
+
+
 if __name__ == "__main__":
     pytest.main()

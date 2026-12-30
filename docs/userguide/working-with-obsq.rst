@@ -373,6 +373,20 @@ their midpoints:
 A detailed description of the statistics calculated by pyDARTdiags can be found in the
 :ref:`statistics` section of the user guide.
 
+To compute custom statistics directly on the ensemble members or inspect summary
+statistics without manually filtering DataFrame columns, use
+:func:`stats.get_ensemble_members` and :func:`stats.get_ensemble_stats` (also
+available as methods on :class:`obs_sequence.ObsSequence`):
+
+.. code-block:: python
+
+    from pydartdiags.stats import stats
+
+    prior_members = stats.get_ensemble_members(obs_seq, phase="prior", used_only=True)
+    prior_median = prior_members.median(axis=1)
+
+    ens_stats = stats.get_ensemble_stats(obs_seq, phase="posterior")
+
 Diagnostic plots
 ================
 

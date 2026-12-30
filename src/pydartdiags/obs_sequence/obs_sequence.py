@@ -7,6 +7,7 @@ import yaml
 import struct
 import functools
 import inspect
+from pydartdiags.stats import stats
 
 
 def _requires_assimilation_info(func):
@@ -583,6 +584,75 @@ class ObsSequence:
         used.rename("used", inplace=True)
 
         return pd.concat([possible, used], axis=1).reset_index()
+
+    def get_ensemble_members(
+        self,
+        phase="prior",
+        obs_type=None,
+        used_only=False,
+        include_columns=None,
+    ):
+        """
+        Return a DataFrame of ensemble member columns for a given assimilation phase.
+
+        This is a convenience wrapper around :func:`stats.get_ensemble_members`.
+
+        Args:
+            phase (str, optional): Assimilation phase, either ``'prior'`` or
+                ``'posterior'``. Default is ``'prior'``.
+            obs_type (str, int, or Iterable, optional): Observation type or iterable
+                of types to filter rows by. Default is ``None``.
+            used_only (bool, optional): If ``True``, keep only observations with
+                ``DART_quality_control`` equal to 0 or 2. Default is ``False``.
+            include_columns (str or Iterable of str, optional): Additional columns
+                to prepend to the returned DataFrame. Default is ``None``.
+
+        Returns:
+            pandas.DataFrame: A new DataFrame of ensemble member columns sorted
+            numerically by member index.
+        """
+        return stats.get_ensemble_members(
+            self.df,
+            phase=phase,
+            obs_type=obs_type,
+            used_only=used_only,
+            include_columns=include_columns,
+        )
+
+    def get_ensemble_stats(
+        self,
+        phase=None,
+        obs_type=None,
+        used_only=False,
+        include_columns=None,
+    ):
+        """
+        Return a DataFrame of ensemble summary and diagnostic statistic columns.
+
+        This is a convenience wrapper around :func:`stats.get_ensemble_stats`.
+
+        Args:
+            phase (str or None, optional): Assimilation phase (``'prior'`` or
+                ``'posterior'``), or ``None`` for all available phases. Default is
+                ``None``.
+            obs_type (str, int, or Iterable, optional): Observation type or iterable
+                of types to filter rows by. Default is ``None``.
+            used_only (bool, optional): If ``True``, keep only observations with
+                ``DART_quality_control`` equal to 0 or 2. Default is ``False``.
+            include_columns (str or Iterable of str, optional): Additional columns
+                to prepend to the returned DataFrame. Default is ``None``.
+
+        Returns:
+            pandas.DataFrame: A new DataFrame of matching ensemble statistics
+            columns.
+        """
+        return stats.get_ensemble_stats(
+            self.df,
+            phase=phase,
+            obs_type=obs_type,
+            used_only=used_only,
+            include_columns=include_columns,
+        )
 
     @staticmethod
     def _is_binary(file):
