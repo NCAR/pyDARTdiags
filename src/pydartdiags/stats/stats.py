@@ -1,8 +1,10 @@
 # SPDX-License-Identifier: Apache-2.0
-import pandas as pd
-import numpy as np
-from functools import wraps
+from collections.abc import Iterable
 from datetime import datetime, timedelta
+from functools import wraps
+import re
+import numpy as np
+import pandas as pd
 
 
 def apply_to_phases_in_place(func):
@@ -508,3 +510,197 @@ def possible_vs_used_by_time(df):
 
     # Combine possible and used into a single DataFrame
     return pd.concat([possible, used], axis=1).reset_index()
+
+
+_VALID_PHASES = ("prior", "posterior")
+_ENSEMBLE_STAT_SUFFIXES = (
+    "ensemble_mean",
+    "ensemble_spread",
+    "sq_err",
+    "bias",
+    "totalvar",
+    "rmse",
+    "totalspread",
+    "rank",
+)
+
+
+def _extract_dataframe(obs_seq):
+    """Return a DataFrame from either a DataFrame or an ObsSequence-like object."""
+    if isinstance(obs_seq, pd.DataFrame):
+        return obs_seq
+    df = getattr(obs_seq, "df", None)
+    if isinstance(df, pd.DataFrame):
+        return df
+    raise TypeError(
+        "Expected a pandas DataFrame or an ObsSequence object with a DataFrame 'df' attribute."
+    )
+
+
+def _validate_phase(phase):
+    """Validate that phase is either 'prior' or 'posterior'."""
+    if phase not in _VALID_PHASES:
+        raise ValueError(f"Invalid phase {phase!r}. Expected one of {_VALID_PHASES}.")
+
+
+def _filter_rows(df, obs_type=None, used_only=False):
+    """Optionally filter observation rows by DART QC usage and observation type."""
+    filtered = df
+    if used_only:
+        if "DART_quality_control" not in filtered.columns:
+            raise ValueError(
+                "Column 'DART_quality_control' is required when used_only=True."
+            )
+        filtered = select_used_qcs(filtered)
+
+    if obs_type is not None:
+        if "type" not in filtered.columns:
+            raise ValueError("Column 'type' is required when filtering by obs_type.")
+        if isinstance(obs_type, (str, bytes)) or not isinstance(obs_type, Iterable):
+            filtered = filtered[filtered["type"] == obs_type]
+        else:
+            filtered = filtered[filtered["type"].isin(list(obs_type))]
+
+    return filtered
+
+
+def _resolve_include_columns(df, selected_columns, include_columns):
+    """Prepend validated extra columns without introducing duplicates."""
+    if include_columns is None:
+        return list(selected_columns)
+
+    if isinstance(include_columns, (str, bytes)) or not isinstance(
+        include_columns, Iterable
+    ):
+        extra = [include_columns]
+    else:
+        extra = list(include_columns)
+
+    missing = [col for col in extra if col not in df.columns]
+    if missing:
+        raise ValueError(f"Columns not found in DataFrame: {missing}")
+
+    return list(dict.fromkeys([*extra, *selected_columns]))
+
+
+def get_ensemble_members(
+    obs_seq,
+    phase="prior",
+    obs_type=None,
+    used_only=False,
+    include_columns=None,
+):
+    """
+    Extract ensemble member columns for a single assimilation phase as a DataFrame.
+
+    Returns a copy of the columns matching ``{phase}_ensemble_member_<n>`` (or
+    ``{phase}_ensemble_member<n>``), sorted numerically by member index so custom
+    ensemble statistics (e.g. medians, quantiles, spread, or CRPS) can be computed
+    directly without manually filtering columns.
+
+    Args:
+        obs_seq (ObsSequence or pandas.DataFrame): Input observation sequence or
+            its underlying DataFrame.
+        phase (str, optional): Assimilation phase to extract, either ``'prior'`` or
+            ``'posterior'``. Default is ``'prior'``.
+        obs_type (str, int, or Iterable, optional): Observation type (or iterable of
+            types, including negative integers for identity observations) to filter
+            rows by. Default is ``None`` (all observation types).
+        used_only (bool, optional): If ``True``, keep only observations with
+            ``DART_quality_control`` equal to 0 or 2 via :func:`select_used_qcs`.
+            Default is ``False``.
+        include_columns (str or Iterable of str, optional): Additional columns from
+            the DataFrame (such as ``'observation'`` or ``'type'``) to prepend to
+            the returned DataFrame. Default is ``None``.
+
+    Returns:
+        pandas.DataFrame: A new DataFrame containing the requested ensemble member
+        columns (and any ``include_columns``), preserving the original row index.
+
+    Raises:
+        TypeError: If ``obs_seq`` is neither a DataFrame nor an ObsSequence.
+        ValueError: If ``phase`` is invalid, no ensemble member columns exist for
+            that phase, or requested filter/extra columns are missing.
+    """
+    df = _extract_dataframe(obs_seq)
+    _validate_phase(phase)
+
+    pattern = re.compile(rf"^{phase}_ensemble_member_?(\d+)$")
+    matched = []
+    for col in df.columns:
+        match = pattern.match(str(col))
+        if match:
+            matched.append((int(match.group(1)), col))
+
+    if not matched:
+        raise ValueError(f"No {phase} ensemble member columns found in DataFrame.")
+
+    matched.sort(key=lambda item: (item[0], str(item[1])))
+    member_cols = [col for _, col in matched]
+
+    columns = _resolve_include_columns(df, member_cols, include_columns)
+    filtered = _filter_rows(df, obs_type=obs_type, used_only=used_only)
+    return filtered[columns].copy()
+
+
+def get_ensemble_stats(
+    obs_seq,
+    phase=None,
+    obs_type=None,
+    used_only=False,
+    include_columns=None,
+):
+    """
+    Extract ensemble summary and diagnostic statistic columns as a DataFrame.
+
+    Selects any available phase-prefixed ensemble statistics columns present in the
+    observation sequence DataFrame, including ``ensemble_mean``,
+    ``ensemble_spread``, ``sq_err``, ``bias``, ``totalvar``, ``rmse``,
+    ``totalspread``, and ``rank``.
+
+    Args:
+        obs_seq (ObsSequence or pandas.DataFrame): Input observation sequence or
+            its underlying DataFrame.
+        phase (str or None, optional): Assimilation phase to extract (``'prior'`` or
+            ``'posterior'``). If ``None``, returns available statistics columns for
+            both phases. Default is ``None``.
+        obs_type (str, int, or Iterable, optional): Observation type (or iterable of
+            types) to filter rows by. Default is ``None``.
+        used_only (bool, optional): If ``True``, keep only observations with
+            ``DART_quality_control`` equal to 0 or 2 via :func:`select_used_qcs`.
+            Default is ``False``.
+        include_columns (str or Iterable of str, optional): Additional columns from
+            the DataFrame to prepend to the returned DataFrame. Default is ``None``.
+
+    Returns:
+        pandas.DataFrame: A new DataFrame containing the matching ensemble
+        statistics columns (and any ``include_columns``), preserving the original
+        row index.
+
+    Raises:
+        TypeError: If ``obs_seq`` is neither a DataFrame nor an ObsSequence.
+        ValueError: If ``phase`` is invalid, no matching statistics columns exist,
+            or requested filter/extra columns are missing.
+    """
+    df = _extract_dataframe(obs_seq)
+    if phase is None:
+        phases = _VALID_PHASES
+    else:
+        _validate_phase(phase)
+        phases = (phase,)
+
+    stat_cols = [
+        f"{p}_{suffix}"
+        for p in phases
+        for suffix in _ENSEMBLE_STAT_SUFFIXES
+        if f"{p}_{suffix}" in df.columns
+    ]
+
+    if not stat_cols:
+        if phase is None:
+            raise ValueError("No ensemble statistics columns found in DataFrame.")
+        raise ValueError(f"No {phase} ensemble statistics columns found in DataFrame.")
+
+    columns = _resolve_include_columns(df, stat_cols, include_columns)
+    filtered = _filter_rows(df, obs_type=obs_type, used_only=used_only)
+    return filtered[columns].copy()

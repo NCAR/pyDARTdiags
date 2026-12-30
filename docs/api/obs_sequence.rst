@@ -88,6 +88,8 @@ ObsSequence Methods
 .. automethod:: obs_sequence.ObsSequence.possible_vs_used
 .. automethod:: obs_sequence.ObsSequence.select_by_dart_qc
 .. automethod:: obs_sequence.ObsSequence.select_used_qcs
+.. automethod:: obs_sequence.ObsSequence.get_ensemble_members
+.. automethod:: obs_sequence.ObsSequence.get_ensemble_stats
 .. automethod:: obs_sequence.ObsSequence.composite_types  
 .. automethod:: obs_sequence.ObsSequence.join
 

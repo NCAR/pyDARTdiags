@@ -1479,5 +1479,92 @@ class TestDefaultConstructor:
         assert "alternate" in obs.synonyms_for_obs
 
 
+class TestObsSequenceEnsembleAccess:
+
+    def test_get_ensemble_members_and_stats_prior_and_posterior(self):
+        path = os.path.join(
+            os.path.dirname(__file__), "data", "obs_seq.final.post.small"
+        )
+        obs = obsq.ObsSequence(path)
+
+        prior_members = obs.get_ensemble_members(phase="prior")
+        post_members = obs.get_ensemble_members(phase="posterior")
+        assert prior_members.shape == (len(obs.df), 80)
+        assert post_members.shape == (len(obs.df), 80)
+        assert list(prior_members.columns[:3]) == [
+            "prior_ensemble_member_1",
+            "prior_ensemble_member_2",
+            "prior_ensemble_member_3",
+        ]
+        assert prior_members.columns[-1] == "prior_ensemble_member_80"
+        assert post_members.columns[-1] == "posterior_ensemble_member_80"
+
+        # Method output matches stats module helper identically
+        pd.testing.assert_frame_equal(
+            prior_members, stats.get_ensemble_members(obs, phase="prior")
+        )
+
+        ens_stats = obs.get_ensemble_stats()
+        assert list(ens_stats.columns) == [
+            "prior_ensemble_mean",
+            "prior_ensemble_spread",
+            "posterior_ensemble_mean",
+            "posterior_ensemble_spread",
+        ]
+        pd.testing.assert_frame_equal(ens_stats, stats.get_ensemble_stats(obs))
+
+        # Filtered access on real multi-type DART file
+        acars_prior = obs.get_ensemble_members(
+            phase="prior", obs_type="ACARS_TEMPERATURE", used_only=True
+        )
+        assert acars_prior.shape[1] == 80
+        assert len(acars_prior) > 0
+        assert (
+            obs.df.loc[acars_prior.index, "type"] == "ACARS_TEMPERATURE"
+        ).all()
+        assert (
+            obs.df.loc[acars_prior.index, "DART_quality_control"].isin([0, 2]).all()
+        )
+
+        # Scientific consistency: custom stats computed from extracted members match DART stats
+        obs_1d = obsq.ObsSequence(
+            os.path.join(os.path.dirname(__file__), "data", "obs_seq.1d.final")
+        )
+        m_1d = obs_1d.get_ensemble_members(phase="prior")
+        s_1d = obs_1d.get_ensemble_stats(phase="prior")
+        assert np.allclose(m_1d.mean(axis=1), s_1d["prior_ensemble_mean"])
+        assert np.allclose(m_1d.std(axis=1, ddof=1), s_1d["prior_ensemble_spread"])
+
+    def test_get_ensemble_members_qc2_and_prior_only_and_obs_in(self):
+        qc2_path = os.path.join(
+            os.path.dirname(__file__), "data", "obs_seq.final.qc2_2obs"
+        )
+        qc2_obs = obsq.ObsSequence(qc2_path)
+        post_used = qc2_obs.get_ensemble_members(phase="posterior", used_only=True)
+        assert len(post_used) == 2
+        assert post_used.isna().any().any()
+
+        prior_only_path = os.path.join(
+            os.path.dirname(__file__), "data", "obs_seq.final.ascii.small"
+        )
+        prior_obs = obsq.ObsSequence(prior_only_path)
+        assert prior_obs.get_ensemble_members("prior").shape == (10, 80)
+        assert list(prior_obs.get_ensemble_stats().columns) == [
+            "prior_ensemble_mean",
+            "prior_ensemble_spread",
+        ]
+        with pytest.raises(ValueError, match="No posterior ensemble member columns"):
+            prior_obs.get_ensemble_members("posterior")
+
+        obs_in_path = os.path.join(
+            os.path.dirname(__file__), "data", "obs_seq.in.all-id"
+        )
+        obs_in = obsq.ObsSequence(obs_in_path)
+        with pytest.raises(ValueError, match="No prior ensemble member columns"):
+            obs_in.get_ensemble_members()
+        with pytest.raises(ValueError, match="No ensemble statistics columns"):
+            obs_in.get_ensemble_stats()
+
+
 if __name__ == "__main__":
     pytest.main()
